@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import '../models/cf_account.dart';
 import '../models/settings.dart';
 import '../services/cloudflare_api.dart';
 import '../services/cloudflare_client.dart';
+import '../services/desktop/desktop_channel.dart';
 import '../services/net_errors.dart';
 import '../services/vpn_channel.dart';
 import '../state/app_state.dart';
@@ -500,9 +502,18 @@ class _InstallStepState extends State<_InstallStep> {
   /// The account's UUID, in both deployments' ENV.
   final _uuid = generateUuid();
 
-  /// What's deployed so far: the account is saved only once it has both.
+  /// What's deployed in Cloudflare so far: the account is saved only once it has both.
   final _deployed = <WorkerType, Deployment>{};
+
+  /// The deployments are stored on this device (ready to be used, nothing left to do).
   bool _saved = false;
+
+  /// Why saving on this device failed (a locked keyring). The remote deployments are fine:
+  /// retrying saves again without deploying, and only a replaced account's old deployments
+  /// are cleaned up, after the save succeeds.
+  String? _saveError;
+  bool _saveLocked = false;
+  bool _unlockFailed = false;
 
   /// Adding an account only deploys; WARP and MASQUE belong to the device.
   late final _rows = {
@@ -564,37 +575,131 @@ class _InstallStepState extends State<_InstallStep> {
     if (mounted) setState(() {});
   }
 
-  /// Installs [items] side by side; when nothing failed, moves on.
-  Future<void> _run(Iterable<_Item> items) async {
+  /// Installs [items] side by side; when nothing failed and the account is saved, moves on.
+  Future<void> _run(Iterable<_Item> items, {bool checkStorage = true}) async {
+    final state = AppScope.read(context);
+    _saveError = null;
+    _saveLocked = false;
+    _unlockFailed = false;
     if (!_started) {
+      if (checkStorage) {
+        // Before deploying anything: a locked keyring would leave workers this device can't keep.
+        setState(() => _busy = true);
+        try {
+          await state.checkSecretStorage();
+        } catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _busy = false;
+            _saveLocked = e is KeyringLockedError;
+            _saveError = e is StateError ? e.message : '$e';
+          });
+          return;
+        }
+        if (!mounted) return;
+      }
       _started = true;
       widget.onStarted();
       // First run: keep the wizard on screen until its last page, though things now exist.
-      if (!widget.addingAccount) AppScope.read(context).setSetupInProgress(true);
+      if (!widget.addingAccount) state.setSetupInProgress(true);
     }
     setState(() => _busy = true);
     await Future.wait([for (final item in items.toList()) _install(item)]);
     if (!mounted) return;
     // The account is added only with both its workers deployed.
-    if (!_saved && _deployed.length == WorkerType.values.length) {
+    await _save();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (_failed.isEmpty && _saved) widget.onDone(_rows);
+  }
+
+  /// Saves the deployed account on this device. Retrying never deploys; a replaced account's
+  /// old deployments are deleted only after this save succeeds.
+  Future<void> _save() async {
+    if (_saved || _deployed.length != WorkerType.values.length) return;
+    try {
+      await AppScope.read(context).addCfAccount(
+        token: widget.token.token,
+        email: widget.token.email,
+        account: _account,
+        uuid: _uuid,
+        deployments: _deployed.values.toList(),
+      );
+      _saved = true;
+      _saveError = null;
+      _saveLocked = false;
+      _unlockFailed = false;
+    } catch (e) {
+      _saveLocked = e is KeyringLockedError;
+      _saveError = e is StateError ? e.message : '$e';
+    }
+  }
+
+  /// Retries only storing the account: nothing is deployed again, and a replaced account's
+  /// old deployments are deleted only after the save succeeds.
+  Future<void> _retrySave() async {
+    setState(() {
+      _busy = true;
+      _saveError = null;
+      _saveLocked = false;
+      _unlockFailed = false;
+    });
+    await _save();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (_failed.isEmpty && _saved) widget.onDone(_rows);
+  }
+
+  /// Opens the native Linux keyring unlock prompt once for this click, then runs
+  /// preflight + install (before start) or retries saving (after deploy).
+  Future<void> _unlockKeyring() async {
+    if (!Platform.isLinux || _busy) return;
+    final state = AppScope.read(context);
+    setState(() {
+      _busy = true;
+      _saveError = null;
+      _unlockFailed = false;
+    });
+    var unlocked = false;
+    try {
+      unlocked = await DesktopChannel.unlockKeyring();
+    } catch (_) {
+      unlocked = false;
+    }
+    if (!mounted) return;
+    if (!unlocked) {
+      setState(() {
+        _busy = false;
+        _saveLocked = true;
+        _unlockFailed = true;
+        _saveError = KeyringLockedError.defaultMessage;
+      });
+      return;
+    }
+    if (!_started) {
       try {
-        await AppScope.read(context).addCfAccount(
-          token: widget.token.token,
-          email: widget.token.email,
-          account: _account,
-          uuid: _uuid,
-          deployments: _deployed.values.toList(),
-        );
-        _saved = true;
+        await state.checkSecretStorage();
       } catch (e) {
-        _rows[_Item.workers]!
-          ..status = _Status.failed
-          ..message = '$e';
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _saveLocked = e is KeyringLockedError;
+          _unlockFailed = e is KeyringLockedError;
+          _saveError = e is StateError ? e.message : '$e';
+        });
+        return;
       }
       if (!mounted) return;
+      await _run(_rows.keys, checkStorage: false);
+    } else {
+      await _save();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        if (_saveLocked) _unlockFailed = true;
+      });
+      if (_failed.isEmpty && _saved) widget.onDone(_rows);
     }
-    setState(() => _busy = false);
-    if (_failed.isEmpty) widget.onDone(_rows);
   }
 
   /// Starts Tor with the embedded bridges, then retries the failed items through it.
@@ -638,8 +743,8 @@ class _InstallStepState extends State<_InstallStep> {
     }
   }
 
-  /// Skips what failed. Half a worker deployment isn't kept: what did deploy is deleted from
-  /// Cloudflare again (best effort), and the account isn't added.
+  /// Skips what failed, or an account this device couldn't save. What this run deployed is
+  /// deleted from Cloudflare (best effort), and the account isn't added.
   Future<void> _skip() async {
     if (!_saved && _deployed.isNotEmpty) {
       setState(() => _busy = true);
@@ -703,14 +808,87 @@ class _InstallStepState extends State<_InstallStep> {
     final failed = _failed.toList();
     final offerTor = _bridges != null && failed.any((i) => _rows[i]!.network);
     final List<Widget> buttons;
-    if (!_started) {
+    final offerKeyringUnlock = Platform.isLinux && _saveLocked;
+    if (!_started && offerKeyringUnlock) {
       buttons = [
-        TextButton(onPressed: widget.onBack, child: const Text('Back')),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  TextButton(onPressed: _busy ? null : widget.onBack, child: const Text('Back')),
+                  const Spacer(),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _run(_rows.keys),
+                    child: const Text('Install'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _busy ? null : _unlockKeyring,
+                  icon: const Icon(Symbols.lock_open_rounded),
+                  label: const Text('Unlock keyring'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ];
+    } else if (!_started) {
+      buttons = [
+        TextButton(onPressed: _busy ? null : widget.onBack, child: const Text('Back')),
         const Spacer(),
         FilledButton.icon(
-          onPressed: () => _run(_rows.keys),
+          onPressed: _busy ? null : () => _run(_rows.keys),
           icon: const Icon(Symbols.cloud_upload_rounded),
           label: const Text('Install'),
+        ),
+      ];
+    } else if (!_busy && _saveError != null) {
+      // Everything deployed; only storing the account failed (e.g. a locked keyring).
+      buttons = [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Center(
+                child: TextButton(
+                  onPressed: _skip,
+                  child: const Text('Delete deployments and skip'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (offerKeyringUnlock) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: _retrySave,
+                    child: const Text('Retry saving'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _unlockKeyring,
+                    icon: const Icon(Symbols.lock_open_rounded),
+                    label: const Text('Unlock keyring'),
+                  ),
+                ),
+              ] else
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _retrySave,
+                    child: const Text('Retry saving'),
+                  ),
+                ),
+            ],
+          ),
         ),
       ];
     } else if (!_busy && failed.isNotEmpty) {
@@ -779,6 +957,30 @@ class _InstallStepState extends State<_InstallStep> {
           const SizedBox(height: 8),
         ],
         for (final MapEntry(key: item, value: row) in _rows.entries) _rowTile(context, item, row),
+        if (_saveError != null) ...[
+          const SizedBox(height: 12),
+          Text(_saveError!, style: TextStyle(color: theme.colorScheme.error)),
+          if (offerKeyringUnlock)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                _unlockFailed
+                    ? 'Could not unlock the keyring automatically. Unlock your login keyring '
+                          'in your desktop keyring manager (such as Passwords and Keys or '
+                          'KWalletManager), then try again.'
+                    : 'Choose Unlock keyring to open the system unlock prompt, or unlock your '
+                          'login keyring in your desktop keyring manager (such as Passwords and '
+                          'Keys or KWalletManager).',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          if (_deployed.isNotEmpty)
+            Text(
+              'Workers and Pages are deployed, but not saved on this device. '
+              'To finish without saving, delete both from Cloudflare.',
+              style: theme.textTheme.bodySmall,
+            ),
+        ],
         if (_torProgress case final progress?) ...[
           const SizedBox(height: 12),
           Text('Connecting through Tor… $progress%', style: theme.textTheme.bodyMedium),

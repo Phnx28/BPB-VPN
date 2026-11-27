@@ -1167,10 +1167,12 @@ enum WorkerType {
 /// This phone only: never exported.
 class DeviceSettings {
   static const schemaVersion = 1;
+  static const defaultLocalProxyPort = 10818;
 
   final AppMode appMode;
   final String logLevel;
   final int mtu;
+  final int localProxyPort;
   final bool appendHttpProxy;
   final PerAppMode perAppMode;
   final List<String> perAppApps;
@@ -1217,6 +1219,7 @@ class DeviceSettings {
     this.appMode = AppMode.vpn,
     this.logLevel = 'warning',
     this.mtu = 1500,
+    this.localProxyPort = defaultLocalProxyPort,
     this.appendHttpProxy = false,
     this.perAppMode = PerAppMode.off,
     this.perAppApps = const [],
@@ -1248,6 +1251,7 @@ class DeviceSettings {
     final theme = _map(j['theme']);
     final region = _str(exit['region'], d.exitRegion);
     final bridge = _str(connection['torBridge'], d.torBridge);
+    final proxyPort = _int(j['localProxyPort'], d.localProxyPort);
     // Older connection types that had a separate Fragment or WARP Pro mode.
     final type = _str(connection['type'], d.connectionType);
     String legacyVariant(String obfuscatedType, String obfuscatedVariant) =>
@@ -1256,6 +1260,9 @@ class DeviceSettings {
       appMode: AppMode.values.asNameMap()[j['appMode']] ?? d.appMode,
       logLevel: _str(j['logLevel'], d.logLevel),
       mtu: _int(j['mtu'], d.mtu),
+      localProxyPort: proxyPort >= 1024 && proxyPort <= 65535
+          ? proxyPort
+          : d.localProxyPort,
       appendHttpProxy: _bool(j['appendHttpProxy'], d.appendHttpProxy),
       perAppMode: PerAppMode.values.asNameMap()[perApp['mode']] ?? d.perAppMode,
       perAppApps: _strList(perApp['apps'], d.perAppApps),
@@ -1308,6 +1315,7 @@ class DeviceSettings {
     'appMode': appMode.name,
     'logLevel': logLevel,
     'mtu': mtu,
+    'localProxyPort': localProxyPort,
     'appendHttpProxy': appendHttpProxy,
     'perAppProxy': {'mode': perAppMode.name, 'apps': perAppApps},
     'lanSharing': {

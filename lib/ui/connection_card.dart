@@ -55,10 +55,10 @@ class ConnectionCard extends StatelessWidget {
         state.mode != ConnectionMode.tor &&
         !isServerlessDns;
     final nodes = switch (state.mode) {
-      ConnectionMode.serverless => state.serverlessMode ==
-              ServerlessMode.domainFronting
-          ? [ExitNode.worker, ExitNode.psiphon]
-          : [ExitNode.worker, ExitNode.psiphon, ExitNode.tor],
+      ConnectionMode.serverless =>
+        state.serverlessMode == ServerlessMode.domainFronting
+            ? [ExitNode.worker, ExitNode.psiphon]
+            : [ExitNode.worker, ExitNode.psiphon, ExitNode.tor],
       // The chain proxy is an exit node once there's one the type can carry (Settings → Chain proxies).
       _ => [
         for (final n in ExitNode.values)
@@ -129,7 +129,8 @@ class ConnectionCard extends StatelessWidget {
               duration: _rowAnimation,
               curve: Curves.easeInOut,
               alignment: Alignment.topCenter,
-              child: !isServerlessDns &&
+              child:
+                  !isServerlessDns &&
                       (exit == ExitNode.psiphon || exit == ExitNode.tor)
                   ? _Row(
                       icon: Symbols.location_on_rounded,
@@ -275,7 +276,7 @@ class _ModeSelector extends StatelessWidget {
       );
     }
     return ChipMenu(
-      values: ConnectionVariant.of(state.mode),
+      values: state.variants,
       selected: state.variant,
       label: (v) => v.label(state.mode),
       onSelected: state.setVariant,

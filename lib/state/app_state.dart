@@ -26,6 +26,15 @@ import '../services/vpn_channel.dart';
 import '../services/warp.dart';
 import '../services/xray_config.dart';
 
+/// A [StateError] indicating the Linux system keyring is locked.
+class KeyringLockedError extends StateError {
+  static const defaultMessage =
+      'The system keyring is locked, so BPB cannot save your Cloudflare account. '
+      'Unlock it and try again.';
+
+  KeyringLockedError([super.message = defaultMessage]);
+}
+
 /// The app's state. Settings live in three stores (see models/settings.dart): the profile,
 /// [device] (this phone only) and secrets (the Cloudflare accounts with their tokens, UUIDs
 /// and deployments, encrypted). Each deployment has its own VLESS settings.
@@ -33,6 +42,9 @@ class AppState extends ChangeNotifier {
   static const _kProfile = 'profile';
   static const _kDevice = 'device';
   static const _kSecretAccounts = 'cloudflareAccounts';
+
+  /// Proves the keyring accepts a write, before setup deploys what it could not save.
+  static const _kSecretProbe = 'secretStorageProbe';
 
   /// In the core's error when the SSH server presents a different key than the remembered one.
   static const _sshKeyChanged = 'host key changed';
@@ -136,6 +148,10 @@ class AppState extends ChangeNotifier {
   /// What the Psiphon / Tor exit is doing (progress while connecting, or reconnecting).
   String? exitDetail;
 
+  /// A non-fatal warning about the current connection (Linux: system DNS was not
+  /// captured). Kept for the active attempt only; null when there is nothing to show.
+  String? dnsWarning;
+
   /// The setup wizard is installing or showing its last page: keep it on screen even
   /// though a worker now exists.
   bool setupInProgress = false;
@@ -227,6 +243,15 @@ class AppState extends ChangeNotifier {
       mode == ConnectionMode.serverless ||
       mode == ConnectionMode.tor;
 
+  /// The variants the current type offers on this platform. Browser Dialer needs the
+  /// Android WebView, so Linux does not offer it.
+  List<ConnectionVariant> get variants {
+    final all = ConnectionVariant.of(mode);
+    return Platform.isLinux
+        ? all.where((v) => v != ConnectionVariant.browserDialer).toList()
+        : all;
+  }
+
   /// The current type's variant (Worker and WARP; [ConnectionVariant.normal] for the others).
   ConnectionVariant get variant {
     final name = switch (mode) {
@@ -234,12 +259,31 @@ class AppState extends ChangeNotifier {
       ConnectionMode.warp => device.warpVariant,
       _ => null,
     };
-    return ConnectionVariant.values.asNameMap()[name] ??
-        ConnectionVariant.normal;
+    final chosen =
+        ConnectionVariant.values.asNameMap()[name] ?? ConnectionVariant.normal;
+    // A setting saved elsewhere (or on Android) that this platform cannot run.
+    if (Platform.isLinux && chosen == ConnectionVariant.browserDialer) {
+      return ConnectionVariant.normal;
+    }
+    return chosen;
   }
 
   /// Proxy mode: only the local SOCKS/HTTP proxy, no VPN.
   bool get proxyMode => device.appMode == AppMode.proxy;
+
+  /// Domain Fronting's bundled config resolves through the system resolver, which is
+  /// safe only when no TUN captures DNS. Linux refuses it in VPN mode; Proxy mode
+  /// and Android keep it.
+  String? get linuxDomainFrontingError {
+    if (!Platform.isLinux || proxyMode) return null;
+    if (mode != ConnectionMode.serverless ||
+        serverlessMode != ServerlessMode.domainFronting) {
+      return null;
+    }
+    return 'Domain Fronting uses the system DNS resolver, which the Linux VPN '
+        'cannot route safely. Switch to Proxy mode for Domain Fronting, or choose '
+        'Serverless → Packet.';
+  }
 
   void setMode(ConnectionMode value) =>
       write('device.connection.type', value.name);
@@ -463,6 +507,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyDeviceSideEffects() {
+    LocalProxy.port = device.localProxyPort;
     LocalProxy.credentials = device.lanAuth;
     themeColor.value =
         ThemeColor.values.asNameMap()[device.themeColor] ?? ThemeColor.blue;
@@ -532,11 +577,16 @@ class AppState extends ChangeNotifier {
     error = event.error;
     connectedAt = event.connectedAt;
     exitDetail = event.detail;
-    if (error != null && error!.contains(_sshKeyChanged) && profile.ssh.hostKey.isNotEmpty) {
+    // The warning belongs to the active attempt only.
+    dnsWarning = status == VpnStatus.disconnected ? null : event.dnsWarning;
+    if (error != null &&
+        error!.contains(_sshKeyChanged) &&
+        profile.ssh.hostKey.isNotEmpty) {
       // The server presented another key (rebuilt or replaced): forget the old one, so the next
       // connection trusts the new key.
       _storeSshHostKey(null);
-      error = "The SSH server's key changed. Connect again to trust the new key.";
+      error =
+          "The SSH server's key changed. Connect again to trust the new key.";
     }
     if (status == VpnStatus.connected) {
       _startTrafficTimer();
@@ -601,7 +651,15 @@ class AppState extends ChangeNotifier {
 
   Future<void> connect() async {
     if (isBusy) return;
+    final unsupported = linuxDomainFrontingError;
+    if (unsupported != null) {
+      status = VpnStatus.disconnected;
+      error = unsupported;
+      notifyListeners();
+      return;
+    }
     error = null;
+    dnsWarning = null;
     status = VpnStatus.connecting;
     notifyListeners();
     try {
@@ -626,8 +684,18 @@ class AppState extends ChangeNotifier {
       }
       await _start();
     } catch (e) {
+      final message = e is StateError ? e.message : '$e';
+      // A connect can fail after the Linux session was prepared (e.g. a lazy
+      // certificate check); stop it so no idle network core is left behind.
+      if (Platform.isLinux) {
+        try {
+          await VpnChannel.stop();
+        } catch (_) {
+          // The session may never have started.
+        }
+      }
       status = VpnStatus.disconnected;
-      error = e is StateError ? e.message : '$e';
+      error = message;
       notifyListeners();
     }
   }
@@ -636,11 +704,24 @@ class AppState extends ChangeNotifier {
 
   Future<void> reconnect() async {
     if (status == VpnStatus.disconnected) return connect();
+    final unsupported = linuxDomainFrontingError;
+    if (unsupported != null) {
+      error = unsupported;
+      notifyListeners();
+      return;
+    }
     // Starting again replaces the running session in the service.
     needsReconnect = false;
+    dnsWarning = null;
     // Switching from Proxy to VPN mode needs the VPN permission.
-    if (!await VpnChannel.prepare(vpn: !proxyMode)) {
-      error = 'VPN permission denied';
+    try {
+      if (!await VpnChannel.prepare(vpn: !proxyMode)) {
+        error = 'VPN permission denied';
+        notifyListeners();
+        return;
+      }
+    } catch (e) {
+      error = e is StateError ? e.message : '$e';
       notifyListeners();
       return;
     }
@@ -653,6 +734,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _start() async {
+    // The Linux helper rejects these without a config of their own; say why before
+    // building anything, so the user gets an actionable message.
+    if (Platform.isLinux && device.perAppMode != PerAppMode.off) {
+      throw StateError(
+        'Per-app proxy is not available on Linux yet. '
+        'Choose "Proxy all apps" in Settings → Per-app proxy.',
+      );
+    }
     final build = await buildConfig();
     // The Psiphon / Tor types connect directly. As an exit, Psiphon / Tor run only when the
     // config has their upstream inbound.
@@ -689,7 +778,12 @@ class AppState extends ChangeNotifier {
       perAppMode: device.perAppMode.name,
       apps: device.perAppApps,
       mtu: device.mtu,
-      appendHttpProxy: device.appendHttpProxy,
+      localProxyPort: device.localProxyPort,
+      // The desktop's system proxy cannot carry a login; LAN sharing with a
+      // username and password would make every other app fail with 407.
+      appendHttpProxy:
+          device.appendHttpProxy &&
+          !(Platform.isLinux && device.lanAuth != null),
       proxyOnly: proxyMode,
       exit: exit,
       exitDirect: exitType != null,
@@ -754,8 +848,11 @@ class AppState extends ChangeNotifier {
     final info = await VpnChannel.appInfo();
     final client = proxiedClient(isConnected ? LocalProxy.port : null);
     try {
-      return await UpdateChecker(client)
-          .check(installed: info.version, abis: info.abis);
+      return await UpdateChecker(client).check(
+        installed: info.version,
+        abis: info.abis,
+        assetSuffixes: nativeUpdateSuffixes(),
+      );
     } on UpdateException catch (e) {
       throw StateError(e.message);
     } finally {
@@ -805,7 +902,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// Adds scan results to the selected protocol's existing endpoint setting.
-  int installScannedIPs(List<String> ips, {required String protocol, required int port}) {
+  int installScannedIPs(
+    List<String> ips, {
+    required String protocol,
+    required int port,
+  }) {
     final path = switch (protocol) {
       'vless' => 'vless.cleanIps',
       'warp' => 'warp.endpoints',
@@ -817,7 +918,10 @@ class AppState extends ChangeNotifier {
       if (protocol == 'vless') return ip;
       return ip.contains(':') ? '[$ip]:$port' : '$ip:$port';
     });
-    final added = values.where((value) => !current.contains(value)).toSet().toList();
+    final added = values
+        .where((value) => !current.contains(value))
+        .toSet()
+        .toList();
     if (added.isNotEmpty) write(path, [...current, ...added]);
     return added.length;
   }
@@ -854,7 +958,9 @@ class AppState extends ChangeNotifier {
     if (ip != lanIp) {
       lanIp = ip;
       notifyListeners();
-      if (!isConnected) unawaited(refreshMyIps()); // Refresh local IP on network change
+      if (!isConnected) {
+        unawaited(refreshMyIps()); // Refresh local IP on network change
+      }
     }
   }
 
@@ -1071,14 +1177,53 @@ class AppState extends ChangeNotifier {
 
   // region Cloudflare accounts
 
+  /// Writes one encrypted secret (Linux: the login keyring through libsecret). Tests override
+  /// it to fail, like a locked keyring.
+  Future<void> writeSecret(String key, String value) =>
+      _secrets.write(key: key, value: value);
+
+  /// Linux only: proves the keyring accepts a write before the wizard deploys workers it could
+  /// not save afterwards. Writes and deletes a throwaway value, never the token.
+  Future<void> checkSecretStorage() async {
+    if (!Platform.isLinux) return;
+    try {
+      await writeSecret(_kSecretProbe, '1');
+    } catch (e) {
+      throw _secretsError(e);
+    }
+    try {
+      await _secrets.delete(key: _kSecretProbe); // A leftover probe is harmless.
+    } catch (_) {}
+  }
+
+  /// The user-facing reason a secret could not be stored.
+  static String _secretsMessage(Object e) => switch (e) {
+    PlatformException(code: 'KeyringLocked') =>
+      KeyringLockedError.defaultMessage,
+    PlatformException(:final message, :final code) =>
+      "BPB couldn't save your Cloudflare account on this device: ${message ?? code}",
+    StateError(:final message) => message,
+    _ => "BPB couldn't save your Cloudflare account on this device: $e",
+  };
+
+  static StateError _secretsError(Object e) => switch (e) {
+    PlatformException(code: 'KeyringLocked') => KeyringLockedError(),
+    KeyringLockedError() => e,
+    _ => StateError(_secretsMessage(e)),
+  };
+
+  /// Stores [accounts] first, then publishes them: a failed write (a locked keyring) leaves
+  /// the accounts as they were, so nothing unsaved is ever used or deleted.
   Future<void> _saveAccounts(List<SavedCfAccount> accounts) async {
+    final value = jsonEncode(accounts.map((a) => a.toJson()).toList());
+    try {
+      await writeSecret(_kSecretAccounts, value);
+    } on PlatformException catch (e) {
+      throw _secretsError(e);
+    }
     cfAccounts = accounts;
     _profile = null;
     notifyListeners();
-    await _secrets.write(
-      key: _kSecretAccounts,
-      value: jsonEncode(cfAccounts.map((a) => a.toJson()).toList()),
-    );
   }
 
   /// Checks [token]; returns it cleaned up, its user's email and the accounts it can access.
@@ -1147,7 +1292,8 @@ class AppState extends ChangeNotifier {
 
   /// Saves [account] once its Workers and Pages are both deployed, and selects it unless a usable
   /// deployment already is. Adding an account again replaces it: its earlier workers are deleted
-  /// from Cloudflare (best effort).
+  /// from Cloudflare (best effort) only after the account is saved, so a failed save (a locked
+  /// keyring) leaves them alone.
   Future<void> addCfAccount({
     required String token,
     required String email,
@@ -1156,9 +1302,6 @@ class AppState extends ChangeNotifier {
     required List<Deployment> deployments,
   }) async {
     final earlier = cfAccounts.where((a) => a.id == account.id).firstOrNull;
-    if (earlier != null) {
-      await _deleteDeployments(earlier).catchError((_) {});
-    }
     final saved = SavedCfAccount(
       id: account.id,
       name: account.name,
@@ -1174,11 +1317,24 @@ class AppState extends ChangeNotifier {
       saved,
     ]);
     if (!wasUsable) selectDeployment(saved, saved.deployments.first);
+    if (earlier == null) return;
+    // The deployments just saved replace the earlier ones by type; a same-named one is this run's.
+    final replaced = [
+      for (final d in earlier.deployments)
+        if (!deployments.any((n) => n.type == d.type && n.name == d.name)) d,
+    ];
+    if (replaced.isNotEmpty) {
+      await deleteFresh(
+        token: earlier.token,
+        accountId: earlier.id,
+        deployments: replaced,
+      ).catchError((_) {});
+    }
   }
 
   /// Deletes [deployments] of [accountId] from Cloudflare, custom domains first (see
   /// CloudflareApi.deleteDeployment). The setup wizard uses it for a half-deployed account it
-  /// skips.
+  /// skips, and [addCfAccount] for the deployments of the account it replaces.
   Future<void> deleteFresh({
     required String token,
     required String accountId,

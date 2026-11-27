@@ -15,8 +15,8 @@ import (
 )
 
 type config struct {
-	Server, User, Password, PrivateKey, Passphrase, HostKey, Upstream, Listen string
-	KeepAliveInterval, TCPKeepAliveInterval                                   int
+	Server, DialServer, User, Password, PrivateKey, Passphrase, HostKey, Upstream, Listen string
+	KeepAliveInterval, TCPKeepAliveInterval                                               int
 }
 
 // A variable so tests can listen on a free port.
@@ -52,6 +52,12 @@ type Server struct {
 
 // Start opens the local SOCKS listener and establishes the first SSH session.
 func Start(c Config) (*Server, error) {
+	return StartWithDialHost(c, "")
+}
+
+// StartWithDialHost starts the SOCKS service using dialHost (when non-empty)
+// as the TCP dial address while keeping c.Host as the SSH server identity.
+func StartWithDialHost(c Config, dialHost string) (*Server, error) {
 	if c.Host == "" || c.User == "" || c.Port < 1 || c.Port > 65535 {
 		return nil, errors.New("the host, port and username are required")
 	}
@@ -59,6 +65,10 @@ func Start(c Config) (*Server, error) {
 		return nil, errors.New("a password or private key is required")
 	}
 	server := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	dialServer := ""
+	if dialHost != "" {
+		dialServer = net.JoinHostPort(dialHost, strconv.Itoa(c.Port))
+	}
 	socks, err := net.Listen("tcp", socksListenAddress)
 	if err != nil {
 		log.Printf("SSH SOCKS listen on %s: %v", socksListenAddress, err)
@@ -66,7 +76,7 @@ func Start(c Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s, err := newSession(config{
-		Server: server, User: c.User, Password: c.Password,
+		Server: server, DialServer: dialServer, User: c.User, Password: c.Password,
 		PrivateKey: c.PrivateKey, Passphrase: c.Passphrase, HostKey: c.HostKey,
 		KeepAliveInterval:    c.KeepAliveInterval,
 		TCPKeepAliveInterval: c.TCPKeepAliveInterval,
@@ -120,11 +130,17 @@ func Start(c Config) (*Server, error) {
 
 // StartJSON validates a JSON settings object and starts the SOCKS service.
 func StartJSON(configJSON string) (*Server, error) {
+	return StartJSONWithDialHost(configJSON, "")
+}
+
+// StartJSONWithDialHost validates a JSON settings object and starts the SOCKS
+// service, dialing dialHost when non-empty while preserving Config.Host.
+func StartJSONWithDialHost(configJSON, dialHost string) (*Server, error) {
 	var c Config
 	if err := json.Unmarshal([]byte(configJSON), &c); err != nil {
 		return nil, fmt.Errorf("SSH settings: %w", err)
 	}
-	return Start(c)
+	return StartWithDialHost(c, dialHost)
 }
 
 // HostKey is the server's key (SHA256:…), as pinned in Config or learned on the first

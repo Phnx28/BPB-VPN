@@ -23,27 +23,29 @@ class MyIps {
   bool get hasLocal => local != null;
 }
 
-/// Fetches exit IPs through the tunnel when connected, and always fetches the local ISP IP.
+/// Fetches exit IPs through the tunnel when connected, or the local ISP IP when not.
+/// The connected path does not wait for the local ISP lookup: the UI does not show
+/// it then, and it can take seconds.
 Future<MyIps> fetchMyIps({required bool connected}) async {
-  final local = await fetchMyIspIp();
-
   if (!connected) {
-    return MyIps(local: local);
+    return MyIps(local: await fetchMyIspIp());
   }
 
   final nocache = DateTime.now().millisecondsSinceEpoch.toString();
   final uri = Uri.https('ipv4.geojs.io', '/v1/ip/geo.json', {
     'nocache': nocache,
   }).toString();
-  final uriCf = Uri.https('ifconfig.io', '/all.json', {'nocache': nocache}).toString();
+  final uriCf = Uri.https('ifconfig.io', '/all.json', {
+    'nocache': nocache,
+  }).toString();
   try {
     final results = await Future.wait([
       VpnChannel.getMyIp(uriCf),
       VpnChannel.getMyIp(uri),
     ]);
-    return MyIps(cloudflare: results[0], other: results[1], local: local);
+    return MyIps(cloudflare: results[0], other: results[1]);
   } catch (_) {
-    return MyIps(local: local);
+    return const MyIps();
   }
 }
 
@@ -82,20 +84,27 @@ http.Client proxiedClient(
   return IOClient(inner);
 }
 
-/// This phone's IPv4 address on a local network (Wi-Fi, hotspot, USB tethering), for
+/// How likely [name] is a LAN interface: 0 Wi-Fi, 1 hotspot, 2 tethering/Ethernet.
+/// Null for anything else (mobile data, the VPN's TUN, virtual bridges).
+/// Android names (wlan0, swlan0, ap0, rndis0) and Linux predictable names
+/// (wlp2s0, enp3s0, eno1) are both covered.
+int? lanInterfaceRank(String name) => switch (name) {
+  _ when name.startsWith('wlan') || name.startsWith('wlp') => 0, // Wi-Fi
+  _ when name.startsWith('swlan') || name.startsWith('ap') => 1, // hotspot
+  _
+      when name.startsWith('rndis') ||
+          name.startsWith('usb') ||
+          name.startsWith('eth') ||
+          name.startsWith('en') =>
+    2, // tethering / Ethernet
+  _ => null,
+};
+
+/// This device's IPv4 address on a local network (Wi-Fi, hotspot, USB tethering), for
 /// devices using its proxy over LAN. Null when it's on none (e.g. mobile data only).
 Future<String?> lanIPv4() async {
   // Lower is preferred; mobile data (rmnet/ccmni) and the VPN's own TUN aren't LANs.
-  int? rank(String name) => switch (name) {
-    _ when name.startsWith('wlan') => 0, // Wi-Fi
-    _ when name.startsWith('swlan') || name.startsWith('ap') => 1, // hotspot
-    _
-        when name.startsWith('rndis') ||
-            name.startsWith('usb') ||
-            name.startsWith('eth') =>
-      2, // tethering
-    _ => null,
-  };
+  int? rank(String name) => lanInterfaceRank(name);
   try {
     final found = <(int, String)>[
       for (final i in await NetworkInterface.list(

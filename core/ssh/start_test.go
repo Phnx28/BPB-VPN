@@ -167,6 +167,41 @@ func TestHostKeyOfNoServerIsEmpty(t *testing.T) {
 	}
 }
 
+func TestStartWithDialHostPreservesHostIdentity(t *testing.T) {
+	stStart(t, 10*time.Second)
+	server, key := stServer(t, "127.0.0.1:0", "secret")
+	_, portStr, _ := net.SplitHostPort(server)
+	port, _ := strconv.Atoi(portStr)
+	fp := ssh.FingerprintSHA256(key)
+
+	// Host is an unresolvable name; dialHost supplies the IP while Server identity keeps Host:port.
+	cfg := Config{Host: "ssh-identity.invalid", Port: port, User: "u", Password: "secret", HostKey: fp}
+	srv, err := StartWithDialHost(cfg, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("StartWithDialHost: %v", err)
+	}
+	defer srv.Stop()
+	if srv.session.cfg.Server != "ssh-identity.invalid:"+portStr {
+		t.Fatalf("Server identity = %q, want original host:port", srv.session.cfg.Server)
+	}
+	if srv.HostKey() != fp {
+		t.Fatalf("HostKey = %q, want %q", srv.HostKey(), fp)
+	}
+
+	// Arbitrary JSON must not be able to inject dialHost.
+	raw := `{"host":"ssh-identity.invalid","port":` + portStr + `,"user":"u","password":"secret","dialHost":"127.0.0.1"}`
+	fastCfg := firstConnectWait
+	firstConnectWait = 150 * time.Millisecond
+	defer func() { firstConnectWait = fastCfg }()
+	srv2, err := StartJSON(raw)
+	if err == nil {
+		defer srv2.Stop()
+		if srv2.session.cfg.DialServer != "" {
+			t.Fatalf("JSON unexpectedly set DialServer = %q", srv2.session.cfg.DialServer)
+		}
+	}
+}
+
 func TestPrivateKeyErrorsAreShortAndPlain(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)

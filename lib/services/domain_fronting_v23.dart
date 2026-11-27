@@ -52,7 +52,7 @@ const domainFrontingV23 = r'''
   "inbounds": [
     {
       "tag": "mixed-in",
-      "port": 10808,
+      "port": 10818,
       "protocol": "mixed",
       "sniffing": {
         "enabled": true,

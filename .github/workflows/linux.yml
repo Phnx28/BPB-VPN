@@ -1,0 +1,293 @@
+# Linux desktop port: tests, release bundle, RPM and DEB.
+#
+# The Flutter bundle is built once on Ubuntu 24.04 (glibc 2.39) so the same binary runs
+# on Ubuntu 24.04+ and Fedora 44 (glibc 2.41). Each package is built on its own distro so
+# the RPM/DEB metadata uses that distro's paths.
+name: Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'linux/**'
+      - 'core/**'
+      - 'packaging/**'
+      - 'scripts/**'
+      - 'test/**'
+      - 'integration/linux/**'
+      - 'psiphon/**'
+      - 'worker/**'
+      - 'assets/**'
+      - 'android/app/src/main/assets/psiphon_config.json'
+      - 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'
+      - 'LICENSE'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/linux.yml'
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'linux/**'
+      - 'core/**'
+      - 'packaging/**'
+      - 'scripts/**'
+      - 'test/**'
+      - 'integration/linux/**'
+      - 'psiphon/**'
+      - 'worker/**'
+      - 'assets/**'
+      - 'android/app/src/main/assets/psiphon_config.json'
+      - 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'
+      - 'LICENSE'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/linux.yml'
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  BPB_FLUTTER: ${{ github.workspace }}/.flutter
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Pinned Flutter
+        run: bash scripts/fetch_flutter.sh "$BPB_FLUTTER"
+      - name: Setup wizard bridges
+        run: bash scripts/fetch_tor_bridges.sh
+      - name: Geo assets for tests
+        run: bash scripts/fetch_geo.sh
+      - name: Validate bundled scanner CIDRs
+        working-directory: core
+        run: go run ./scanner/cmd/normalize_scanner_cidrs --check ../assets/scanner
+      - name: Network helper tests
+        working-directory: linux/network
+        run: go test -count=1 ./...
+      - name: Core tests
+        working-directory: core
+        run: go test -count=1 ./...
+      - name: Flutter dependencies
+        run: '"$BPB_FLUTTER/bin/flutter" pub get --enforce-lockfile'
+      - name: Analyze
+        run: '"$BPB_FLUTTER/bin/flutter" analyze --no-pub'
+      - name: Flutter tests
+        run: '"$BPB_FLUTTER/bin/flutter" test --no-pub'
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Container prerequisites
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git unzip xz-utils
+      - uses: actions/checkout@v4
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libstdc++-12-dev libsecret-1-dev build-essential golang-go nodejs npm zlib1g-dev \
+            patchelf
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Pinned Flutter
+        run: bash scripts/fetch_flutter.sh "$BPB_FLUTTER"
+      - name: Runtime assets (Tor, Psiphon, geo, worker)
+        run: |
+          bash scripts/fetch_tor_bridges.sh
+          bash scripts/prepare_linux_assets.sh --out build/linux/assets
+      - name: Bundle and stage
+        env:
+          FLUTTER: ${{ env.BPB_FLUTTER }}/bin/flutter
+        run: bash scripts/build_linux.sh --skip-assets
+      - name: Package layout
+        run: bash scripts/check_linux_stage.sh
+      - name: Session proxy and adapter tests
+        run: |
+          id -u bpbtest >/dev/null 2>&1 || useradd -m -s /bin/bash bpbtest
+          GOMOD=$(go env GOMODCACHE)
+          chmod -R a+rX "$GOMOD"
+          install -d -m 700 -o bpbtest -g bpbtest /tmp/bpbtest-home /tmp/bpbtest-gocache /tmp/bpbtest-gotmp
+          install -d -m 755 -o bpbtest -g bpbtest integration/linux/.work
+          runuser -u bpbtest -- env \
+            HOME=/tmp/bpbtest-home \
+            PATH="$BPB_FLUTTER/bin:$PATH" \
+            GOMODCACHE="$GOMOD" \
+            GOCACHE=/tmp/bpbtest-gocache \
+            GOTMPDIR=/tmp/bpbtest-gotmp \
+            TMPDIR=/tmp \
+            BPB_ASSETS="${{ github.workspace }}/build/linux/assets" \
+            bash -c 'set -euo pipefail; (cd integration/linux && go test -count=1 -v -run TestSessionProxy -timeout 5m ./...); bash integration/linux/run_adapter.sh'
+      - name: Headless launch
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb dbus dbus-x11 libgtk-3-0 libsecret-1-0 libevent-2.1-7t64 \
+            libssl3t64 nftables libgles2 libegl1 libgl1-mesa-dri
+          id -u bpbtest >/dev/null 2>&1 || useradd -m -s /bin/bash bpbtest
+          install -d -m 700 -o bpbtest -g bpbtest /tmp/bpb-smoke /tmp/bpb-smoke/run
+          set +e
+          runuser -u bpbtest -- env \
+            HOME=/tmp/bpb-smoke \
+            XDG_CONFIG_HOME=/tmp/bpb-smoke/config \
+            XDG_DATA_HOME=/tmp/bpb-smoke/data \
+            XDG_CACHE_HOME=/tmp/bpb-smoke/cache \
+            XDG_RUNTIME_DIR=/tmp/bpb-smoke/run \
+            GSETTINGS_BACKEND=memory \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout 25s dbus-run-session -- xvfb-run -a \
+            ./build/linux/stage/usr/lib/bpb/bpb >build/linux/smoke.log 2>&1
+          code=$?
+          set -e
+          cat build/linux/smoke.log
+          test "$code" -eq 124
+      - name: Stage artifact
+        run: tar -C build/linux -czf stage.tar.gz stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-stage
+          path: stage.tar.gz
+
+  rpm:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: fedora:44
+    steps:
+      - name: Container prerequisites
+        run: dnf install -y git tar gzip coreutils findutils cpio golang util-linux
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-stage
+      - name: Unpack stage
+        run: |
+          mkdir -p build/linux
+          tar -xzf stage.tar.gz -C build/linux
+      - name: Build and verify RPM
+        run: |
+          dnf install -y rpm-build
+          bash scripts/package_linux.sh --skip-build --rpm
+          pkg=$(ls "$PWD"/dist/*.rpm)
+          (cd integration/linux && TMPDIR=/tmp BPB_PACKAGE="$pkg" \
+            BPB_ASSETS="$PWD/../../build/linux/stage/usr/lib/bpb/data/bpb" \
+            go test -count=1 -v -run TestPackageContent -timeout 5m ./...)
+      - name: Install, probe and remove RPM
+        run: |
+          dnf install -y ./dist/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers dbus-daemon
+          rpm -q bpb
+          rpm -V bpb
+          grep -q 'id="org.bpb.net.session"' /usr/share/polkit-1/actions/org.bpb.net.policy
+          grep -q '/usr/libexec/bpb-net' /usr/share/polkit-1/actions/org.bpb.net.policy
+          test -s /usr/lib/sysusers.d/bpb-session.conf
+          test ! -e /usr/lib/bpb/lib/libdartjni.so
+          test "$(id -u bpb-session)" -gt 0
+          test "$(getent passwd bpb-session | cut -d: -f6)" = "/var/lib/bpb"
+          test "$(getent passwd bpb-session | cut -d: -f7)" = "/usr/sbin/nologin"
+          timeout 10s /usr/lib/bpb/data/bpb/tor --version >/dev/null
+          (cd integration/linux && CGO_ENABLED=0 go build -trimpath -o /tmp/bpb-probe ./cmd/probe)
+          id -u bpbtest >/dev/null 2>&1 || useradd -m -s /bin/bash bpbtest
+          install -d -m 700 -o bpbtest -g bpbtest /tmp/bpbprobe /tmp/bpbprobe/xdg
+          runuser -u bpbtest -- env HOME=/tmp/bpbprobe \
+            /tmp/bpb-probe -session /usr/lib/bpb/bpb-session -assets /usr/lib/bpb/data/bpb -work /tmp/bpbprobe
+          test ! -e /tmp/bpbprobe/session.sock
+          set +e
+          runuser -u bpbtest -- env HOME=/tmp/bpbprobe XDG_CONFIG_HOME=/tmp/bpbprobe/cfg \
+            XDG_DATA_HOME=/tmp/bpbprobe/data XDG_CACHE_HOME=/tmp/bpbprobe/cache \
+            XDG_RUNTIME_DIR=/tmp/bpbprobe/xdg GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 \
+            dbus-run-session -- xvfb-run -a timeout 25s /usr/bin/bpb >/tmp/bpb-rpm-gui.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/bpb-rpm-gui.log
+          test "$code" -eq 124
+          dnf remove -y bpb
+          test ! -e /usr/lib/bpb/bpb-session
+          test ! -e /usr/libexec/bpb-net
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bpb-rpm
+          path: dist/*.rpm
+
+  deb:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Container prerequisites
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git unzip xz-utils binutils
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-stage
+      - name: Unpack stage
+        run: |
+          mkdir -p build/linux
+          tar -xzf stage.tar.gz -C build/linux
+      - name: Build and verify DEB
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dpkg-dev
+          bash scripts/package_linux.sh --skip-build --deb
+          pkg=$(ls "$PWD"/dist/*.deb)
+          (cd integration/linux && TMPDIR=/tmp BPB_PACKAGE="$pkg" \
+            BPB_ASSETS="$PWD/../../build/linux/stage/usr/lib/bpb/data/bpb" \
+            go test -count=1 -v -run TestPackageContent -timeout 5m ./...)
+      - name: Install, probe and remove DEB
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
+            ./dist/*.deb xvfb xauth libgl1-mesa-dri dbus dbus-x11
+          dpkg -s bpb >/dev/null
+          dpkg -V bpb
+          grep -q 'id="org.bpb.net.session"' /usr/share/polkit-1/actions/org.bpb.net.policy
+          grep -q '/usr/libexec/bpb-net' /usr/share/polkit-1/actions/org.bpb.net.policy
+          test -s /usr/lib/sysusers.d/bpb-session.conf
+          test ! -e /usr/lib/bpb/lib/libdartjni.so
+          test "$(id -u bpb-session)" -gt 0
+          test "$(getent passwd bpb-session | cut -d: -f6)" = "/var/lib/bpb"
+          test "$(getent passwd bpb-session | cut -d: -f7)" = "/usr/sbin/nologin"
+          timeout 10s /usr/lib/bpb/data/bpb/tor --version >/dev/null
+          (cd integration/linux && CGO_ENABLED=0 go build -trimpath -o /tmp/bpb-probe ./cmd/probe)
+          id -u bpbtest >/dev/null 2>&1 || useradd -m -s /bin/bash bpbtest
+          install -d -m 700 -o bpbtest -g bpbtest /tmp/bpbprobe /tmp/bpbprobe/xdg
+          runuser -u bpbtest -- env HOME=/tmp/bpbprobe \
+            /tmp/bpb-probe -session /usr/lib/bpb/bpb-session -assets /usr/lib/bpb/data/bpb -work /tmp/bpbprobe
+          test ! -e /tmp/bpbprobe/session.sock
+          set +e
+          runuser -u bpbtest -- env HOME=/tmp/bpbprobe XDG_CONFIG_HOME=/tmp/bpbprobe/cfg \
+            XDG_DATA_HOME=/tmp/bpbprobe/data XDG_CACHE_HOME=/tmp/bpbprobe/cache \
+            XDG_RUNTIME_DIR=/tmp/bpbprobe/xdg GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 \
+            dbus-run-session -- xvfb-run -a timeout 25s /usr/bin/bpb >/tmp/bpb-deb-gui.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/bpb-deb-gui.log
+          test "$code" -eq 124
+          DEBIAN_FRONTEND=noninteractive apt-get remove -y bpb
+          test ! -e /usr/lib/bpb/bpb-session
+          test ! -e /usr/libexec/bpb-net
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bpb-deb
+          path: dist/*.deb

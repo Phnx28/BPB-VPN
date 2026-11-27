@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -49,6 +51,7 @@ class SettingsPage extends StatelessWidget {
     final state = AppScope.of(context);
     final p = state.profile;
     final d = state.device;
+    final linux = defaultTargetPlatform == TargetPlatform.linux;
 
     return Scaffold(
       appBar: AppBar(
@@ -112,7 +115,7 @@ class SettingsPage extends StatelessWidget {
                 'Remote DNS',
                 icon: Symbols.outbound_rounded,
                 hint: 'IPv4 or IPv6',
-                help: 'Resolves foreign domains and can be a DoH or TCP DNS.',
+                help: 'Resolves foreign domains. Use an IPv4 or IPv6 address.',
                 validator: validateRemoteDns,
               ),
               const TextPref(
@@ -158,6 +161,14 @@ class SettingsPage extends StatelessWidget {
                 icon: Symbols.counter_6_rounded,
                 subtitle: 'Enable it based on your ISP',
               ),
+              const IntPref(
+                'device.localProxyPort',
+                'Local proxy port',
+                icon: Symbols.lan_rounded,
+                min: 1024,
+                max: 65535,
+                help: 'SOCKS and HTTP proxy port. Reconnect to apply.',
+              ),
               const SwitchPref(
                 'device.lanSharing.enabled',
                 'Share proxy',
@@ -189,15 +200,31 @@ class SettingsPage extends StatelessWidget {
               ],
               FutureBuilder<bool>(
                 future: VpnChannel.supportsAppendHttpProxy,
-                builder: (context, snapshot) => snapshot.data == true
-                    ? const SwitchPref(
-                        'device.appendHttpProxy',
-                        'Add HTTP proxy to VPN',
-                        icon: Symbols.http_rounded,
-                        subtitle:
-                            'Use proxy directly for supported apps, browsers',
-                      )
-                    : const SizedBox.shrink(),
+                builder: (context, snapshot) {
+                  if (snapshot.data != true) {
+                    return const SizedBox.shrink();
+                  }
+                  // The desktop proxy has nowhere to put a login; with LAN auth
+                  // every app would get a 407.
+                  if (linux && d.lanAuth != null) {
+                    return const ListTile(
+                      leading: Icon(Symbols.http_rounded),
+                      title: Text('Set system proxy'),
+                      subtitle: Text(
+                        'Unavailable while Share proxy asks for a login',
+                      ),
+                      enabled: false,
+                    );
+                  }
+                  return SwitchPref(
+                    'device.appendHttpProxy',
+                    linux ? 'Set system proxy' : 'Add HTTP proxy to VPN',
+                    icon: Symbols.http_rounded,
+                    subtitle: linux
+                        ? "Point this desktop at BPB's local SOCKS/HTTP proxy"
+                        : 'Use proxy directly for supported apps, browsers',
+                  );
+                },
               ),
               const IntPref(
                 'device.mtu',
@@ -206,21 +233,41 @@ class SettingsPage extends StatelessWidget {
                 min: 1280,
                 max: 9000,
               ),
-              ListTile(
-                leading: const Icon(Symbols.apps_rounded),
-                title: const Text('Per-app proxy'),
-                subtitle: Text(switch (d.perAppMode) {
-                  PerAppMode.include =>
-                    'Proxy selected apps (${d.perAppApps.length})',
-                  PerAppMode.exclude =>
-                    'Exclude selected apps (${d.perAppApps.length})',
-                  PerAppMode.off => 'Proxy all apps',
-                }),
-                trailing: const Icon(Symbols.chevron_right_rounded),
-                onTap: () => Navigator.of(
-                  context,
-                ).push(MaterialPageRoute(builder: (_) => const PerAppPage())),
-              ),
+              // The Linux helper has no split tunneling, so the list would only
+              // produce a rejection at connect time.
+              if (linux)
+                ListTile(
+                  leading: const Icon(Symbols.apps_rounded),
+                  title: const Text('Per-app proxy'),
+                  subtitle: const Text(
+                    'Not supported on Linux yet; all apps are proxied',
+                  ),
+                  trailing: d.perAppMode == PerAppMode.off
+                      ? null
+                      : TextButton(
+                          onPressed: () {
+                            state.write('device.perAppProxy.mode', 'off');
+                            state.write('device.perAppProxy.apps', <String>[]);
+                          },
+                          child: const Text('Use all apps'),
+                        ),
+                )
+              else
+                ListTile(
+                  leading: const Icon(Symbols.apps_rounded),
+                  title: const Text('Per-app proxy'),
+                  subtitle: Text(switch (d.perAppMode) {
+                    PerAppMode.include =>
+                      'Proxy selected apps (${d.perAppApps.length})',
+                    PerAppMode.exclude =>
+                      'Exclude selected apps (${d.perAppApps.length})',
+                    PerAppMode.off => 'Proxy all apps',
+                  }),
+                  trailing: const Icon(Symbols.chevron_right_rounded),
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push(MaterialPageRoute(builder: (_) => const PerAppPage())),
+                ),
             ],
           ),
 
@@ -1007,16 +1054,24 @@ class _MitmCaTileState extends State<_MitmCaTile> {
   Future<void> _install() async {
     final state = AppScope.read(context);
     final messenger = ScaffoldMessenger.of(context);
+    final linux = defaultTargetPlatform == TargetPlatform.linux;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         icon: const Icon(Symbols.verified_user_rounded, size: 36, weight: 600),
         title: const Text('Install certificate'),
-        content: const Text(
-          'Certificate will be saved to Downloads folder. Install it in Settings → '
-          'Security → Encryption & credentials → Install a certificate → CA certificate.\n\n'
-          'Never share BPB certificate files with anyone. Whoever has them can sniff your '
-          'browser traffic.',
+        content: Text(
+          linux
+              ? 'BPB will show the certificate path next. Trust it in your browser '
+                    'or system store: import it in the browser settings, or copy it '
+                    'to /usr/local/share/ca-certificates/ and run '
+                    '"sudo update-ca-certificates".\n\n'
+                    'Never share BPB certificate files with anyone. Whoever has them '
+                    'can sniff your browser traffic.'
+              : 'Certificate will be saved to Downloads folder. Install it in Settings → '
+                    'Security → Encryption & credentials → Install a certificate → CA certificate.\n\n'
+                    'Never share BPB certificate files with anyone. Whoever has them can sniff your '
+                    'browser traffic.',
         ),
         actions: [
           TextButton(
@@ -1438,8 +1493,21 @@ class _UpdateTileState extends State<_UpdateTile> {
       builder: (context) => AlertDialog(
         title: Text('BPB ${update.version} is available'),
         content: SingleChildScrollView(
-          child: Text(
-            update.notes.isEmpty ? 'No release notes.' : update.notes,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // No package for this architecture or distribution family.
+              if (defaultTargetPlatform == TargetPlatform.linux &&
+                  update.downloadUrl == null) ...[
+                const Text(
+                  'This release has no package for this system. '
+                  'Download opens the release page.',
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(update.notes.isEmpty ? 'No release notes.' : update.notes),
+            ],
           ),
         ),
         actions: [
@@ -1455,7 +1523,7 @@ class _UpdateTileState extends State<_UpdateTile> {
       ),
     );
     if (download != true || !mounted) return;
-    final url = update.apkUrl ?? update.pageUrl;
+    final url = update.downloadUrl ?? update.pageUrl;
     final messenger = ScaffoldMessenger.of(context);
     if (!await VpnChannel.openUrl(url)) {
       await Clipboard.setData(ClipboardData(text: url));

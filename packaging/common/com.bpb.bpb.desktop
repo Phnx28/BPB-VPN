@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=BPB
+GenericName=VPN Client
+Comment=Connect through Cloudflare, Psiphon, Tor or SSH
+Exec=bpb
+Icon=bpb
+Terminal=false
+Categories=Network;Security;
+Keywords=VPN;proxy;Tor;Psiphon;Cloudflare;WARP;
+StartupNotify=true
+StartupWMClass=com.bpb.bpb
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Connect or Disconnect
+Exec=bpb --toggle

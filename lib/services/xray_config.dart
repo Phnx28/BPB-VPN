@@ -167,7 +167,7 @@ class XrayConfigBuilder {
 
   /// Recent pings averaged per outbound by the burst observatory.
   static const _probeSamples = 3;
-  static const localProxyPort = 10808;
+  static const localProxyPort = DeviceSettings.defaultLocalProxyPort;
 
   /// Psiphon / Tor exit (see ExitProcess.kt): it dials its servers through the psiphon-in /
   /// tor-in inbound, and serves SOCKS5 for the exit outbound (Psiphon: TCP and UDP; Tor: TCP).
@@ -764,6 +764,11 @@ class XrayConfigBuilder {
   /// v23's fronted DoH as the remote DNS (see [_frontingRules], [_buildDns]).
   Future<XrayBuild> _buildDomainFronting() async {
     final config = _v23 = jsonDecode(domainFrontingV23) as Map<String, dynamic>;
+    for (final inbound in config['inbounds'] as List) {
+      if (inbound['tag'] == 'mixed-in') {
+        inbound['port'] = device.localProxyPort;
+      }
+    }
 
     final geo = _geoAssets();
     final routing = profile.routing;
@@ -1085,7 +1090,7 @@ class XrayConfigBuilder {
       // Lets the app reach its own worker API through the tunnel.
       'tag': 'mixed-in',
       'listen': device.lanSharing ? '0.0.0.0' : '127.0.0.1',
-      'port': localProxyPort,
+      'port': device.localProxyPort,
       'protocol': 'mixed',
       'settings': switch (device.lanAuth) {
         final auth? => {

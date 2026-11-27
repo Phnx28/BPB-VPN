@@ -448,4 +448,20 @@ void main() {
       );
     });
   });
+
+  group('Local proxy port', () {
+    test('defaults to 10818 and rejects out-of-range values', () {
+      expect(const DeviceSettings().localProxyPort, 10818);
+      expect(
+        DeviceSettings.fromJson({'localProxyPort': 10819}).localProxyPort,
+        10819,
+      );
+      for (final bad in [80, 70000]) {
+        expect(
+          DeviceSettings.fromJson({'localProxyPort': bad}).localProxyPort,
+          10818,
+        );
+      }
+    });
+  });
 }

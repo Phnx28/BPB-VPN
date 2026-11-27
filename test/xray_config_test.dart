@@ -2132,6 +2132,17 @@ void main() {
     dump('worker_proxy_mode', c);
   });
 
+  test('a custom local proxy port reaches the mixed inbound', () async {
+    final c = (await builder(everything, {
+      'localProxyPort': 10819,
+    }).build(ConnectionMode.worker)).config;
+    final inbounds = (c['inbounds'] as List).cast<Map>();
+    expect(
+      inbounds.firstWhere((i) => i['tag'] == 'mixed-in')['port'],
+      10819,
+    );
+  });
+
   test('LAN sharing: 0.0.0.0, with password auth only when both login fields are set', () async {
     Future<Map> mixed(Map<String, dynamic> lan) async {
       final c = (await builder({}, {

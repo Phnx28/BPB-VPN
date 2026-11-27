@@ -177,11 +177,18 @@ func (s *session) connect() (*ssh.Client, error) {
 	return s.connectContext(s.ctx)
 }
 
+func (s *session) dialTarget() string {
+	if s.cfg.DialServer != "" {
+		return s.cfg.DialServer
+	}
+	return s.cfg.Server
+}
+
 // connectContext dials and handshakes, giving up when ctx ends or after dialTimeout.
 func (s *session) connectContext(ctx context.Context) (*ssh.Client, error) {
 	dctx, cancel := context.WithTimeout(ctx, s.dialTimeout)
 	defer cancel()
-	conn, err := dialContext(dctx, s.dialer, s.cfg.Server)
+	conn, err := dialContext(dctx, s.dialer, s.dialTarget())
 	if err != nil {
 		return nil, err
 	}

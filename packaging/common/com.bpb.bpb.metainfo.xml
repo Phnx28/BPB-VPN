@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.bpb.bpb</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>BPB</name>
+  <summary>Connect through Cloudflare, Psiphon, Tor or SSH</summary>
+  <description>
+    <p>
+      BPB brings Cloudflare Workers and Pages, WARP, MASQUE, Psiphon, Tor, SSH and
+      serverless connections together in one VPN client powered by Xray-core.
+    </p>
+    <p>
+      The Linux build uses bpb-session for the network core and asks for
+      administrator authentication through polkit before it creates a tunnel.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.bpb.bpb.desktop</launchable>
+  <url type="homepage">https://github.com/bia-pain-bache/BPB-VPN</url>
+  <url type="bugtracker">https://github.com/bia-pain-bache/BPB-VPN/issues</url>
+  <developer id="io.github.bia-pain-bache">
+    <name>BPB contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

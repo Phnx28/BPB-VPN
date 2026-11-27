@@ -201,6 +201,7 @@ object ConfigStore {
         val perAppMode: String, // off | include | exclude
         val apps: Set<String>,
         val mtu: Int,
+        val localProxyPort: Int = 10818,
         val appendHttpProxy: Boolean = false,
         /** Proxy mode: only the local SOCKS/HTTP proxy, no VPN (TUN) device. */
         val proxyOnly: Boolean = false,
@@ -231,6 +232,7 @@ object ConfigStore {
             .putString("perAppMode", options.perAppMode)
             .putStringSet("apps", options.apps)
             .putInt("mtu", options.mtu)
+            .putInt("localProxyPort", options.localProxyPort)
             .putBoolean("appendHttpProxy", options.appendHttpProxy)
             .putBoolean("proxyOnly", options.proxyOnly)
             .putString("exit", options.exit)
@@ -264,6 +266,7 @@ object ConfigStore {
             perAppMode = prefs.getString("perAppMode", null) ?: "off",
             apps = prefs.getStringSet("apps", null) ?: emptySet(),
             mtu = prefs.getInt("mtu", 1500),
+            localProxyPort = prefs.getInt("localProxyPort", 10818),
             appendHttpProxy = prefs.getBoolean("appendHttpProxy", false),
             proxyOnly = prefs.getBoolean("proxyOnly", false),
             exit = prefs.getString("exit", null),

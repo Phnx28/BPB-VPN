@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -9,6 +11,7 @@ import '../services/chain_proxy.dart';
 import '../services/vpn_channel.dart';
 import '../state/app_state.dart';
 import 'chip_menu.dart';
+import 'desktop_qr_page.dart';
 import 'prefs.dart';
 
 /// Settings → Chain proxies: the saved configs a connection can exit through (picked per
@@ -69,7 +72,16 @@ class ChainProxiesPage extends StatelessWidget {
         case 'clipboard':
           text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
         case 'qr':
-          text = await navigator.push<String>(MaterialPageRoute(builder: (_) => const _QrScanPage()));
+          text = await navigator.push<String>(
+            MaterialPageRoute(
+              builder: (_) => switch (defaultTargetPlatform) {
+                TargetPlatform.android ||
+                TargetPlatform.iOS ||
+                TargetPlatform.macOS => const _QrScanPage(),
+                _ => const DesktopQrPage(),
+              },
+            ),
+          );
         default:
           final file = await VpnChannel.pickFile();
           text = file?.content;

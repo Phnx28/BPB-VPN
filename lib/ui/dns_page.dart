@@ -193,7 +193,7 @@ class _DnsPageState extends State<DnsPage> {
             : 'Failed',
       );
     } on UnsupportedError {
-      finish('Android only');
+      finish('Unavailable');
     } catch (_) {
       finish('Failed');
     }

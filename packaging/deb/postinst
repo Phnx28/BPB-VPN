@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if ! command -v systemd-sysusers >/dev/null 2>&1; then
+        echo "bpb: systemd-sysusers is required to create the bpb-session account" >&2
+        exit 1
+    fi
+    # Same form as the RPM %pre scriptlet: the packaged definition wins over the
+    # shipped file but an admin override in /etc/sysusers.d still applies.
+    printf '%s\n' 'u bpb-session - "BPB session" /var/lib/bpb /usr/sbin/nologin' |
+        systemd-sysusers --replace=/usr/lib/sysusers.d/bpb-session.conf -
+fi
+
+exit 0

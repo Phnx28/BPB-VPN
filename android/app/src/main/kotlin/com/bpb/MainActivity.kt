@@ -158,6 +158,7 @@ class MainActivity : FlutterActivity() {
                         perAppMode = call.argument<String>("perAppMode") ?: "off",
                         apps = call.argument<List<String>>("apps")?.toSet() ?: emptySet(),
                         mtu = call.argument<Int>("mtu") ?: 1500,
+                        localProxyPort = call.argument<Int>("localProxyPort") ?: 10818,
                         appendHttpProxy = call.argument<Boolean>("appendHttpProxy") ?: false,
                         proxyOnly = call.argument<Boolean>("proxyOnly") ?: false,
                         exit = call.argument<String>("exit"),

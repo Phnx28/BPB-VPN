@@ -1,0 +1,16 @@
+Package: bpb
+Version: @VERSION@
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: BPB contributors <noreply@github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libgtk-3-0t64 | libgtk-3-0, pkexec, polkitd | policykit-1, systemd, nftables, libevent-2.1-7t64 | libevent-2.1-7, libssl3t64 | libssl3, libsecret-1-0, libgl1, libegl1, libgles2, libblkid1, liblzma5, libstdc++6, libgcc-s1, zlib1g, hicolor-icon-theme
+Recommends: zbar-tools, ffmpeg
+Homepage: https://github.com/bia-pain-bache/BPB-VPN
+Description: VPN client for Cloudflare, Psiphon, Tor and SSH
+ BPB is a VPN client for Cloudflare Workers and Pages, WARP, MASQUE, Psiphon,
+ Tor and SSH, powered by Xray-core. This package contains the desktop app, the
+ unprivileged bpb-session network core and the bpb-net polkit helper that
+ creates the tunnel. In proxy mode the session runs as the desktop user; in VPN
+ mode it runs as the dedicated bpb-session account.

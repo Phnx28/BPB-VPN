@@ -425,7 +425,7 @@ class _CloudflareScannerPageState extends State<CloudflareScannerPage> {
           if (!supported)
             const Padding(
               padding: EdgeInsets.fromLTRB(24, 16, 24, 0),
-              child: Text('Scanning is currently available on Android.'),
+              child: Text('Scanning is not available on this platform.'),
             ),
           const SectionHeader('Scan settings'),
           Card(

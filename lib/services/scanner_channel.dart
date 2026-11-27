@@ -67,22 +67,39 @@ class ScannerEvent {
   );
 }
 
+/// The scanner bridge the app talks to. Android uses the platform channels; the Linux
+/// desktop build sets [ScannerChannel.backend] to bpb-session's scanner events.
+abstract class ScannerBackend {
+  Stream<ScannerEvent> get events;
+  Future<void> scannerStart(Map<String, dynamic> options);
+  Future<void> scannerPause();
+  Future<void> scannerResume();
+  Future<void> scannerStop();
+}
+
 class ScannerChannel {
   static const _methods = MethodChannel('bpb/core');
   static const _events = EventChannel('bpb/scanner');
 
-  static Stream<ScannerEvent> get events =>
-      _events.receiveBroadcastStream().map(
-        (event) => ScannerEvent.fromJson(
-          Map<String, dynamic>.from(jsonDecode(event as String) as Map),
-        ),
-      );
+  /// Set by the Linux entrypoint; null keeps the Android platform channels.
+  static ScannerBackend? backend;
+
+  static Stream<ScannerEvent> get events {
+    if (backend != null) return backend!.events;
+    return _events.receiveBroadcastStream().map(
+      (event) => ScannerEvent.fromJson(
+        Map<String, dynamic>.from(jsonDecode(event as String) as Map),
+      ),
+    );
+  }
 
   static bool get isSupported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      backend != null ||
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
 
   static Future<void> start(Map<String, dynamic> options) async {
     _requirePlatform();
+    if (backend != null) return backend!.scannerStart(options);
     final error = await _methods.invokeMethod<String>('scannerStart', {
       'config': jsonEncode(options),
     });
@@ -95,6 +112,13 @@ class ScannerChannel {
 
   static Future<void> _call(String method) async {
     _requirePlatform();
+    if (backend != null) {
+      return switch (method) {
+        'scannerPause' => backend!.scannerPause(),
+        'scannerResume' => backend!.scannerResume(),
+        _ => backend!.scannerStop(),
+      };
+    }
     final error = await _methods.invokeMethod<String>(method);
     if (error != null && error.isNotEmpty) throw StateError(error);
   }
@@ -102,7 +126,7 @@ class ScannerChannel {
   static void _requirePlatform() {
     if (!isSupported) {
       throw UnsupportedError(
-        'Cloudflare scanning is currently available on Android only.',
+        'Cloudflare scanning is currently available on Android and Linux.',
       );
     }
   }

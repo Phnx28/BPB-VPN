@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>BPB</vendor>
+  <vendor_url>https://github.com/bia-pain-bache/BPB-VPN</vendor_url>
+  <action id="org.bpb.net.session">
+    <description>Run the BPB VPN session</description>
+    <message>Authentication is required to create the VPN tunnel and change network settings.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bpb-net</annotate>
+  </action>
+</policyconfig>

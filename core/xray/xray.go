@@ -282,6 +282,16 @@ func (c *Controller) ConfigureSSH(configJSON string) string {
 // Start starts an instance from the JSON config, with the TUN device tunFd (0: none, for proxy
 // mode). Does nothing while one is running.
 func (c *Controller) Start(config string, tunFd int32) error {
+	return c.start(config, tunFd, "")
+}
+
+// StartWithSSHDialHost starts an instance from config using sshDialHost (when
+// non-empty) as the SSH dial address without altering the configured SSH host identity.
+func (c *Controller) StartWithSSHDialHost(config string, tunFd int32, sshDialHost string) error {
+	return c.start(config, tunFd, sshDialHost)
+}
+
+func (c *Controller) start(config string, tunFd int32, sshDialHost string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.instance != nil {
@@ -308,7 +318,7 @@ func (c *Controller) Start(config string, tunFd int32) error {
 	}
 	var sshServer *sshproxy.Server
 	if c.sshConfig != "" {
-		sshServer, err = sshproxy.StartJSON(c.sshConfig)
+		sshServer, err = sshproxy.StartJSONWithDialHost(c.sshConfig, sshDialHost)
 		if err != nil {
 			instance.Close()
 			return fmt.Errorf("SSH Failed: %w", err)

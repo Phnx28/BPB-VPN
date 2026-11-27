@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -22,6 +24,9 @@ class _PerAppPageState extends State<PerAppPage> {
     final state = AppScope.of(context);
     final mode = state.device.perAppMode;
     final selected = state.device.perAppApps.toSet();
+    final appIcon = defaultTargetPlatform == TargetPlatform.android
+        ? Symbols.android_rounded
+        : Symbols.apps_rounded;
 
     void toggle(String pkg, bool on) {
       final next = {...selected};
@@ -36,7 +41,7 @@ class _PerAppPageState extends State<PerAppPage> {
           IconButton(
             tooltip: _showSystem ? 'Hide system apps' : 'Show system apps',
             icon: Icon(
-              _showSystem ? Symbols.android_rounded : Symbols.apps_rounded,
+              _showSystem ? appIcon : Symbols.apps_rounded,
             ),
             onPressed: () => setState(() => _showSystem = !_showSystem),
           ),
@@ -126,7 +131,7 @@ class _PerAppPageState extends State<PerAppPage> {
                       final app = apps[i];
                       return CheckboxListTile(
                         secondary: app.icon == null
-                            ? const Icon(Symbols.android_rounded, size: 40)
+                            ? Icon(appIcon, size: 40)
                             : Image.memory(
                                 app.icon!,
                                 width: 40,

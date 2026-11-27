@@ -1,0 +1,4 @@
+# Dedicated unprivileged account for the BPB network session. bpb-net starts
+# bpb-session as this account in VPN mode. Keep this line in sync with the RPM
+# %pre scriptlet in packaging/rpm/bpb.spec.
+u bpb-session - "BPB session" /var/lib/bpb /usr/sbin/nologin

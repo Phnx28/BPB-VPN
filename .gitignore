@@ -44,7 +44,17 @@
 !/psiphon/**
 !/core/**
 /core/.bin/
+/core/bpb-session
+
+# Linux desktop and packages
+!/linux/**
+!/packaging/**
+!/docs/**
+linux/flutter/ephemeral/
 
 # Worker
 !/worker/worker.js
 !/worker/package.json
+
+# Local test harness output
+/integration/linux/.work/

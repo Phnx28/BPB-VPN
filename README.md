@@ -36,7 +36,10 @@ These are options to experiment with no guarantee. The best settings vary by ISP
 
 ## Platform
 
-The VPN is only supported on **Android** for now. Other platform builds will be released one by one.
+Android is supported. Linux x86_64 has experimental, **unverified** RPM packages for
+Fedora 44 and DEB packages for Ubuntu 24.04+. See [docs/linux.md](docs/linux.md) for the
+desktop build, the package layout and the polkit privilege model. Other platform builds
+will be released one by one.
 
 ## Open source
 

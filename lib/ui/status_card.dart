@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../models/settings.dart';
+import '../services/local_proxy.dart';
 import '../services/vpn_channel.dart';
 import '../state/app_state.dart';
 import 'format.dart';
@@ -120,6 +121,27 @@ class _StatusCardState extends State<StatusCard> {
                                 color: muted,
                               ),
                             ),
+                            if (state.dnsWarning != null) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Symbols.warning_rounded,
+                                    size: 16,
+                                    color: scheme.tertiary,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      state.dnsWarning!,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(color: scheme.tertiary),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                             if (state.isConnected &&
                                 state.connectedAt != null) ...[
                               const SizedBox(height: 4),
@@ -186,13 +208,19 @@ class _Metrics extends StatelessWidget {
     final refreshIps = state.refreshMyIps;
     final twoIps = state.mode.needsWorker && state.exitNode == ExitNode.worker;
     // This phone's LAN address (always shown); with LAN connections allowed, other
-    // devices use it with port 10808 for the SOCKS/HTTP proxy.
+    // devices use its local proxy port for the SOCKS/HTTP proxy.
     final lanIp = state.lanIp;
-    final proxy = lanIp != null && state.device.lanSharing ? '$lanIp:10808' : 'Disabled';
+    final proxy = lanIp != null && state.device.lanSharing
+        ? '$lanIp:${LocalProxy.port}'
+        : 'Disabled';
     final lan = _Metric(
       icon: Symbols.network_node_rounded,
       label: 'Share proxy',
-      value: Text(lanIp != null ? proxy : '—', maxLines: 1, overflow: TextOverflow.ellipsis),
+      value: Text(
+        lanIp != null ? proxy : '—',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       tooltip: 'Tap to copy',
       onTap: lanIp == null
           ? null
@@ -219,7 +247,11 @@ class _Metrics extends StatelessWidget {
       _Metric(
         icon: Symbols.location_on_rounded,
         label: 'My IP',
-        value: ip(showLocal ? localIp : (ips?.other?.ip ?? (twoIps ? null : ips?.cloudflare?.ip))),
+        value: ip(
+          showLocal
+              ? localIp
+              : (ips?.other?.ip ?? (twoIps ? null : ips?.cloudflare?.ip)),
+        ),
         onTap: refreshIps,
       ),
       _Metric(
@@ -276,11 +308,7 @@ class _Metric extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                icon,
-                size: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
